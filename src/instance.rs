@@ -1,6 +1,7 @@
 use crate::DEFAULT_MAX_HISTORY_SIZE;
 use crate::callbacks::CallbackRegistry;
 use crate::core::StateMachine;
+use crate::error::TransitionError;
 use std::collections::VecDeque;
 
 /// State machine instance that can execute state transitions
@@ -23,18 +24,27 @@ pub struct StateMachineInstance<SM: StateMachine> {
 impl<SM: StateMachine> StateMachineInstance<SM> {
     /// Create a new state machine instance with default history size
     pub fn new() -> Self {
-        Self {
-            current_state: SM::initial_state(),
-            history: VecDeque::new(),
-            max_history_size: DEFAULT_MAX_HISTORY_SIZE,
-            callback_registry: CallbackRegistry::new(),
-        }
+        Self::from_state(SM::initial_state())
     }
 
     /// Create a new state machine instance with custom history size
     pub fn with_max_history(max_size: usize) -> Self {
+        Self::from_state_with_max_history(SM::initial_state(), max_size)
+    }
+
+    /// Restore a state machine instance from a previously persisted state.
+    ///
+    /// The restored instance starts with an empty in-memory history and no callbacks.
+    pub fn from_state(current_state: SM::State) -> Self {
+        Self::from_state_with_max_history(current_state, DEFAULT_MAX_HISTORY_SIZE)
+    }
+
+    /// Restore a state machine instance with a custom history size.
+    ///
+    /// The restored instance starts with an empty in-memory history and no callbacks.
+    pub fn from_state_with_max_history(current_state: SM::State, max_size: usize) -> Self {
         Self {
-            current_state: SM::initial_state(),
+            current_state,
             history: VecDeque::with_capacity(max_size),
             max_history_size: max_size,
             callback_registry: CallbackRegistry::new(),
@@ -69,21 +79,24 @@ impl<SM: StateMachine> StateMachineInstance<SM> {
     /// Execute a state transition
     ///
     /// If the transition succeeds, returns the new state; if the input is invalid
-    /// or the transition fails, returns an error message.
+    /// or the transition fails, returns a structured transition error.
     ///
     /// # Arguments
     /// - `input`: The input that triggers the transition
     ///
     /// # Returns
     /// - `Ok(new_state)`: Transition succeeded, returns the new state
-    /// - `Err(error_message)`: Transition failed, returns an error message
-    pub fn transition(&mut self, input: SM::Input) -> Result<SM::State, String> {
+    /// - `Err(error)`: Transition failed, returns its state and input
+    pub fn transition(
+        &mut self,
+        input: SM::Input,
+    ) -> Result<SM::State, TransitionError<SM::State, SM::Input>> {
         // Check if the input is valid for the current state
         if !self.can_accept(&input) {
-            return Err(format!(
-                "Invalid input {:?} for state {:?}",
-                input, self.current_state
-            ));
+            return Err(TransitionError::InvalidInput {
+                state: self.current_state.clone(),
+                input,
+            });
         }
 
         // Execute deterministic transition
@@ -119,10 +132,10 @@ impl<SM: StateMachine> StateMachineInstance<SM> {
 
                 Ok(new_state)
             }
-            None => Err(format!(
-                "No valid transition from state {:?} with input {:?}",
-                self.current_state, input
-            )),
+            None => Err(TransitionError::NoTransition {
+                state: self.current_state.clone(),
+                input,
+            }),
         }
     }
 
