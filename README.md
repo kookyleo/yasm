@@ -18,15 +18,17 @@ A modern, efficient **deterministic** finite state machine library for Rust 2024
 - **🔍 Analysis Tools**: Pathfinding, reachability, and connectivity analysis
 - **📈 Memory Efficient**: Ring buffer with configurable history (default: 512)
 - **📦 Optional Serde**: Serialization support with `serde` feature
+- **🧩 Structured Errors**: Typed parse and transition failures
+- **💾 State Restoration**: Restore instances from persisted states
 
 ## 📦 Installation
 
 ```toml
 [dependencies]
-yasm = "0.4.1"
+yasm = "0.6.0"
 
 # With serialization support
-yasm = { version = "0.4.1", features = ["serde"] }
+yasm = { version = "0.6.0", features = ["serde"] }
 ```
 
 ## 🚀 Quick Start
@@ -196,6 +198,28 @@ println!("Total callbacks: {}", workflow.callback_count());
 workflow.clear_callbacks();
 ```
 
+### State Restoration
+
+Restore a state machine from a persisted state. Restored instances start with empty in-memory
+history and no callbacks:
+
+```rust
+let mut door = StateMachineInstance::<DoorStateMachine>::from_state(State::Locked);
+door.transition(Input::Unlock)?;
+```
+
+### Safe Parsing and Structured Errors
+
+Generated states and inputs implement `FromStr` without panicking:
+
+```rust
+let state: State = "Open".parse()?;
+let input: Input = "CloseDoor".parse()?;
+```
+
+Invalid transitions return `TransitionError<State, Input>`, preserving the rejected state and
+input for programmatic handling.
+
 ### Feature Flags
 
 #### Serde Support
@@ -204,7 +228,7 @@ Enable with the `serde` feature for serialization:
 
 ```toml
 [dependencies]
-yasm = { version = "0.4.1", features = ["serde"] }
+yasm = { version = "0.6.0", features = ["serde"] }
 ```
 
 ```rust
@@ -215,6 +239,16 @@ yasm = { version = "0.4.1", features = ["serde"] }
     let restored: State = serde_json::from_str(&json).unwrap();
 }
 ```
+
+## 🚧 Migrating from 0.5
+
+YASM 0.6 makes invalid persisted values and transitions safer to handle:
+
+- Replace `State::from("Open")` with `"Open".parse::<State>()`.
+- Replace `Input::from("CloseDoor")` with `"CloseDoor".parse::<Input>()`.
+- `transition` now returns `TransitionError<State, Input>` instead of `String`.
+- Duplicate `(state, input)` transition definitions are rejected at compile time.
+- Use `StateMachineInstance::from_state` to restore a persisted state.
 
 ## 📚 Examples
 
@@ -243,6 +277,7 @@ cargo run --example generate_docs
 src/
 ├── lib.rs          # Public API and comprehensive tests
 ├── core.rs         # StateMachine trait definition
+├── error.rs        # Structured parse and transition errors
 ├── instance.rs     # StateMachineInstance with history & callbacks
 ├── callbacks.rs    # Callback registry and event system
 ├── query.rs        # Analysis algorithms (paths, reachability)
@@ -256,6 +291,8 @@ src/
 
 - **`StateMachine`** - Core trait defining state machine behavior
 - **`StateMachineInstance<SM>`** - Runtime instance with state and history
+- **`ParseValueError`** - Invalid generated state or input value
+- **`TransitionError<S, I>`** - Invalid transition with structured context
 - **`CallbackRegistry<SM>`** - Event callback management system
 - **`StateMachineQuery<SM>`** - Analysis and pathfinding utilities
 - **`StateMachineDoc<SM>`** - Documentation generation tools
@@ -266,6 +303,7 @@ src/
 // Instance management
 let mut sm = StateMachineInstance::<MyStateMachine>::new();
 let mut sm = StateMachineInstance::<MyStateMachine>::with_max_history(256);
+let mut sm = StateMachineInstance::<MyStateMachine>::from_state(state);
 
 // State operations
 sm.transition(input)?;           // Execute transition

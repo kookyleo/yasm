@@ -11,6 +11,7 @@
 //! - **Query Functions**: Rich state machine analysis capabilities
 //! - **Documentation Generation**: Automatically generate Mermaid diagrams and transition tables
 //! - **Serde Support**: Optional serialization and deserialization support
+//! - **Structured Errors**: Parse and transition failures expose typed error values
 //!
 //! ## Basic Usage
 //!
@@ -44,6 +45,7 @@
 //! ## Module Structure
 //!
 //! - [`core`][]: Core trait and type definitions
+//! - [`error`][]: Structured parse and transition errors
 //! - [`instance`][]: State machine instance implementation
 //! - [`query`][]: State machine query and analysis functionality
 //! - [`doc`][]: Documentation generation functionality
@@ -53,6 +55,7 @@
 pub mod callbacks;
 pub mod core;
 pub mod doc;
+pub mod error;
 pub mod instance;
 pub mod macros;
 pub mod query;
@@ -61,6 +64,7 @@ pub mod query;
 pub use callbacks::CallbackRegistry;
 pub use core::StateMachine;
 pub use doc::StateMachineDoc;
+pub use error::{ParseValueError, TransitionError};
 pub use instance::StateMachineInstance;
 pub use query::StateMachineQuery;
 
@@ -107,6 +111,70 @@ mod tests {
         }
     }
 
+    mod partial_machine {
+        use super::super::*;
+
+        define_state_machine! {
+            name: PartialMachine,
+            states: { Idle, Running },
+            inputs: { Start, Stop },
+            initial: Idle,
+            transitions: {
+                Idle + Start => Running,
+                Running + Stop => Idle
+            }
+        }
+    }
+
+    mod inconsistent_machine {
+        use super::super::*;
+
+        #[derive(Debug, Clone, Hash, PartialEq, Eq)]
+        pub enum State {
+            Idle,
+        }
+
+        #[derive(Debug, Clone, Hash, PartialEq, Eq)]
+        pub enum Input {
+            Start,
+        }
+
+        pub struct InconsistentMachine;
+
+        impl StateMachine for InconsistentMachine {
+            type State = State;
+            type Input = Input;
+
+            fn states() -> Vec<Self::State> {
+                vec![State::Idle]
+            }
+
+            fn inputs() -> Vec<Self::Input> {
+                vec![Input::Start]
+            }
+
+            fn valid_inputs(_state: &Self::State) -> Vec<Self::Input> {
+                vec![Input::Start]
+            }
+
+            fn next_state(_state: &Self::State, _input: &Self::Input) -> Option<Self::State> {
+                None
+            }
+
+            fn initial_state() -> Self::State {
+                State::Idle
+            }
+
+            fn state_name(_state: &Self::State) -> String {
+                "Idle".to_owned()
+            }
+
+            fn input_name(_input: &Self::Input) -> String {
+                "Start".to_owned()
+            }
+        }
+    }
+
     #[test]
     fn test_deterministic_state_machine_basic() {
         let mut sm = StateMachineInstance::<TrafficLight>::new();
@@ -125,14 +193,36 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_transition() {
-        let mut sm = StateMachineInstance::<TrafficLight>::new();
-        assert_eq!(*sm.current_state(), State::Red);
+    fn test_invalid_transition_returns_structured_error() {
+        use partial_machine::{Input, PartialMachine, State};
 
-        // Test emergency transition - Red can transition to Yellow via Emergency input
-        let result = sm.transition(Input::Emergency);
-        assert!(result.is_ok());
-        assert_eq!(*sm.current_state(), State::Yellow);
+        let mut sm = StateMachineInstance::<PartialMachine>::new();
+        let result = sm.transition(Input::Stop);
+
+        assert_eq!(
+            result,
+            Err(TransitionError::InvalidInput {
+                state: State::Idle,
+                input: Input::Stop,
+            })
+        );
+        assert_eq!(*sm.current_state(), State::Idle);
+    }
+
+    #[test]
+    fn test_inconsistent_definition_returns_no_transition_error() {
+        use inconsistent_machine::{InconsistentMachine, Input, State};
+
+        let mut sm = StateMachineInstance::<InconsistentMachine>::new();
+        let result = sm.transition(Input::Start);
+
+        assert_eq!(
+            result,
+            Err(TransitionError::NoTransition {
+                state: State::Idle,
+                input: Input::Start,
+            })
+        );
     }
 
     #[test]
@@ -162,6 +252,23 @@ mod tests {
         sm.reset();
         assert_eq!(*sm.current_state(), State::Red);
         assert!(sm.history_is_empty());
+    }
+
+    #[test]
+    fn test_restore_instance_from_state() {
+        let mut sm =
+            StateMachineInstance::<TrafficLight>::from_state_with_max_history(State::Green, 8);
+
+        assert_eq!(*sm.current_state(), State::Green);
+        assert_eq!(sm.max_history_size(), 8);
+        assert!(sm.history_is_empty());
+
+        sm.transition(Input::Timer).unwrap();
+        assert_eq!(*sm.current_state(), State::Yellow);
+
+        let restored = StateMachineInstance::<TrafficLight>::from_state(State::Yellow);
+        assert_eq!(*restored.current_state(), State::Yellow);
+        assert_eq!(restored.max_history_size(), DEFAULT_MAX_HISTORY_SIZE);
     }
 
     #[test]
@@ -293,39 +400,41 @@ mod tests {
 
     #[test]
     fn test_state_from_str() {
-        // Test valid state strings
-        let red_state = State::from("Red");
+        let red_state: State = "Red".parse().unwrap();
         assert_eq!(red_state, State::Red);
 
-        let yellow_state = State::from("Yellow");
+        let yellow_state: State = "Yellow".parse().unwrap();
         assert_eq!(yellow_state, State::Yellow);
 
-        let green_state = State::from("Green");
+        let green_state: State = "Green".parse().unwrap();
         assert_eq!(green_state, State::Green);
     }
 
     #[test]
-    #[should_panic(expected = "Invalid state")]
-    fn test_state_from_str_invalid() {
-        // Test invalid state string - should panic
-        let _ = State::from("InvalidState");
+    fn test_state_from_str_invalid_returns_error() {
+        let error = "InvalidState".parse::<State>().unwrap_err();
+
+        assert_eq!(error.kind(), "state");
+        assert_eq!(error.value(), "InvalidState");
+        assert_eq!(error.expected(), &["Red", "Yellow", "Green"]);
     }
 
     #[test]
     fn test_input_from_str() {
-        // Test valid input strings
-        let timer_input = Input::from("Timer");
+        let timer_input: Input = "Timer".parse().unwrap();
         assert_eq!(timer_input, Input::Timer);
 
-        let emergency_input = Input::from("Emergency");
+        let emergency_input: Input = "Emergency".parse().unwrap();
         assert_eq!(emergency_input, Input::Emergency);
     }
 
     #[test]
-    #[should_panic(expected = "Invalid input")]
-    fn test_input_from_str_invalid() {
-        // Test invalid input string - should panic
-        let _ = Input::from("InvalidInput");
+    fn test_input_from_str_invalid_returns_error() {
+        let error = "InvalidInput".parse::<Input>().unwrap_err();
+
+        assert_eq!(error.kind(), "input");
+        assert_eq!(error.value(), "InvalidInput");
+        assert_eq!(error.expected(), &["Timer", "Emergency"]);
     }
 
     #[cfg(feature = "serde")]

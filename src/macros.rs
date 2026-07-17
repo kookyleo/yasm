@@ -1,3 +1,46 @@
+/// Validate that every `(state, input)` transition pair is unique.
+///
+/// This is evaluated at compile time by [`define_state_machine!`].
+#[doc(hidden)]
+pub const fn __assert_unique_transitions(transitions: &[(&str, &str)]) {
+    let mut current = 0;
+
+    while current < transitions.len() {
+        let mut candidate = current + 1;
+
+        while candidate < transitions.len() {
+            if __const_str_eq(transitions[current].0, transitions[candidate].0)
+                && __const_str_eq(transitions[current].1, transitions[candidate].1)
+            {
+                panic!("duplicate state/input transition");
+            }
+
+            candidate += 1;
+        }
+
+        current += 1;
+    }
+}
+
+const fn __const_str_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+
+    if left.len() != right.len() {
+        return false;
+    }
+
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+
+    true
+}
+
 /// Internal helper macro - generates common parts of state machine
 #[macro_export]
 #[doc(hidden)] // Hide internal macro
@@ -9,6 +52,12 @@ macro_rules! __define_state_machine_common {
         $initial:ident,
         { $( $from:ident + $inp:ident => $to:ident ),* }
     ) => {
+        const _: () = {
+            $crate::macros::__assert_unique_transitions(&[
+                $((stringify!($from), stringify!($inp))),*
+            ]);
+        };
+
         /// State enumeration type
         #[derive(Debug, Clone, Hash, PartialEq, Eq)]
         pub enum State {
@@ -29,11 +78,17 @@ macro_rules! __define_state_machine_common {
             }
         }
 
-        impl From<&str> for State {
-            fn from(s: &str) -> Self {
+        impl std::str::FromStr for State {
+            type Err = $crate::ParseValueError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
                 match s {
-                    $(stringify!($state) => State::$state,)*
-                    _ => panic!("Invalid state: {}", s),
+                    $(stringify!($state) => Ok(State::$state),)*
+                    _ => Err($crate::ParseValueError::new(
+                        "state",
+                        s,
+                        &[$(stringify!($state)),*],
+                    )),
                 }
             }
         }
@@ -46,11 +101,17 @@ macro_rules! __define_state_machine_common {
             }
         }
 
-        impl From<&str> for Input {
-            fn from(s: &str) -> Self {
+        impl std::str::FromStr for Input {
+            type Err = $crate::ParseValueError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
                 match s {
-                    $(stringify!($input) => Input::$input,)*
-                    _ => panic!("Invalid input: {}", s),
+                    $(stringify!($input) => Ok(Input::$input),)*
+                    _ => Err($crate::ParseValueError::new(
+                        "input",
+                        s,
+                        &[$(stringify!($input)),*],
+                    )),
                 }
             }
         }
@@ -128,10 +189,7 @@ macro_rules! __define_state_machine_serde {
                 D: serde::Deserializer<'de>,
             {
                 let s = String::deserialize(deserializer)?;
-                match s.as_str() {
-                    $(stringify!($state) => Ok(State::$state),)*
-                    _ => Err(serde::de::Error::custom(format!("Unknown state: {}", s))),
-                }
+                s.parse().map_err(serde::de::Error::custom)
             }
         }
 
@@ -152,10 +210,7 @@ macro_rules! __define_state_machine_serde {
                 D: serde::Deserializer<'de>,
             {
                 let s = String::deserialize(deserializer)?;
-                match s.as_str() {
-                    $(stringify!($input) => Ok(Input::$input),)*
-                    _ => Err(serde::de::Error::custom(format!("Unknown input: {}", s))),
-                }
+                s.parse().map_err(serde::de::Error::custom)
             }
         }
     };
@@ -187,6 +242,23 @@ macro_rules! __define_state_machine_serde {
 /// - `inputs`: List of all possible inputs
 /// - `initial`: Initial state
 /// - `transitions`: State transition rules in the format `from_state + input => to_state`
+///
+/// Duplicate state/input pairs are rejected at compile time:
+///
+/// ```compile_fail
+/// use yasm::define_state_machine;
+///
+/// define_state_machine! {
+///     name: InvalidMachine,
+///     states: { Draft, Review, Approved },
+///     inputs: { Submit },
+///     initial: Draft,
+///     transitions: {
+///         Draft + Submit => Review,
+///         Draft + Submit => Approved
+///     }
+/// }
+/// ```
 #[cfg(feature = "serde")]
 #[macro_export]
 macro_rules! define_state_machine {
@@ -244,6 +316,23 @@ macro_rules! define_state_machine {
 /// - `inputs`: List of all possible inputs
 /// - `initial`: Initial state
 /// - `transitions`: State transition rules in the format `from_state + input => to_state`
+///
+/// Duplicate state/input pairs are rejected at compile time:
+///
+/// ```compile_fail
+/// use yasm::define_state_machine;
+///
+/// define_state_machine! {
+///     name: InvalidMachine,
+///     states: { Draft, Review, Approved },
+///     inputs: { Submit },
+///     initial: Draft,
+///     transitions: {
+///         Draft + Submit => Review,
+///         Draft + Submit => Approved
+///     }
+/// }
+/// ```
 #[cfg(not(feature = "serde"))]
 #[macro_export]
 macro_rules! define_state_machine {
